@@ -21,6 +21,7 @@ use std::sync::{Arc, OnceLock};
 use crate::commerce_cashier_token::{
     cashier_token_secret_key_id, open_cashier_token_secret, seal_cashier_token_secret,
     CashierTokenError, SealedCashierTokenSecret, CASHIER_TOKEN_SECRET_ENV,
+    CASHIER_TOKEN_SECRET_RETIRED_ENV,
 };
 
 /// Minimum accepted KEK length, matching the token master-key requirement.
@@ -56,6 +57,9 @@ pub trait CashierSigningKeyCipher: Send + Sync {
 #[derive(Clone)]
 pub struct LocalFileCashierSigningKeyCipher {
     kek: Vec<u8>,
+    /// Previously active keys. Reads try them after the active key so a rotation
+    /// does not make existing sealed secrets unopenable; writes never use them.
+    retired_keks: Vec<Vec<u8>>,
 }
 
 impl LocalFileCashierSigningKeyCipher {
@@ -63,22 +67,75 @@ impl LocalFileCashierSigningKeyCipher {
     pub fn from_env() -> Result<Self, String> {
         let value = std::env::var(CASHIER_TOKEN_SECRET_ENV)
             .map_err(|_| format!("{CASHIER_TOKEN_SECRET_ENV} is not configured"))?;
-        Self::from_key_material(value)
+        let retired = std::env::var(CASHIER_TOKEN_SECRET_RETIRED_ENV)
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        Self::from_keyring(value, retired)
     }
 
     /// Builds a provider from explicit key material (tests / alternate hosts).
     pub fn from_key_material(kek: impl Into<Vec<u8>>) -> Result<Self, String> {
+        Self::from_keyring(kek, Vec::new())
+    }
+
+    /// Builds a provider that accepts the active key plus retired ones.
+    ///
+    /// `SECURITY_SPEC.md` requires tenant signing material to be rotated with an
+    /// overlapping validation window, and `IAM_SPEC.md` requires rotated-out keys
+    /// to keep validating (but never sign) during that window. Without a keyring
+    /// a rotation makes every sealed secret unopenable at once.
+    pub fn from_keyring(
+        kek: impl Into<Vec<u8>>,
+        retired: Vec<String>,
+    ) -> Result<Self, String> {
         let kek = kek.into();
         if kek.len() < MIN_KEK_LEN {
             return Err("cashier signing-key KEK is too short".to_owned());
         }
-        Ok(Self { kek })
+        let mut retired_keks = Vec::with_capacity(retired.len());
+        for key in retired {
+            let key = key.into_bytes();
+            if key.len() < MIN_KEK_LEN {
+                return Err("cashier signing-key retired KEK is too short".to_owned());
+            }
+            // The active key wins even if it was also listed as retired.
+            if key != kek {
+                retired_keks.push(key);
+            }
+        }
+        Ok(Self { kek, retired_keks })
     }
 
     /// Key id recorded with sealed secrets (also used for diagnostics).
     #[must_use]
     pub fn key_id(&self) -> String {
         cashier_token_secret_key_id(&self.kek)
+    }
+
+    /// Ids of every key this provider can open, active first.
+    #[must_use]
+    pub fn readable_key_ids(&self) -> Vec<String> {
+        let mut ids = Vec::with_capacity(1 + self.retired_keks.len());
+        ids.push(self.key_id());
+        for retired in &self.retired_keks {
+            ids.push(cashier_token_secret_key_id(retired));
+        }
+        ids
+    }
+
+    /// The KEK whose id matches `encryption_key_id`, active first then retired.
+    fn readable_kek<'a>(&'a self, encryption_key_id: &str) -> Option<&'a [u8]> {
+        if cashier_token_secret_key_id(&self.kek) == encryption_key_id {
+            return Some(&self.kek);
+        }
+        self.retired_keks
+            .iter()
+            .find(|retired| cashier_token_secret_key_id(retired) == encryption_key_id)
+            .map(Vec::as_slice)
     }
 }
 
@@ -102,8 +159,13 @@ impl CashierSigningKeyCipher for LocalFileCashierSigningKeyCipher {
         encryption_key_id: &str,
         encryption_algorithm: &str,
     ) -> Result<Vec<u8>, CashierTokenError> {
+        // A sealed secret may predate a rotation: open it with the key that
+        // actually sealed it instead of failing the whole checkout.
+        let Some(kek) = self.readable_kek(encryption_key_id) else {
+            return Err(CashierTokenError::SecretUnavailable);
+        };
         open_cashier_token_secret(
-            &self.kek,
+            kek,
             tenant_id,
             ciphertext,
             encryption_key_id,
@@ -221,6 +283,50 @@ mod tests {
         assert_eq!(opened, b"generated-signing-secret");
     }
 
+    #[test]
+    fn a_retired_key_keeps_opening_what_it_sealed_and_never_seals_again() {
+        let old_key = vec![7_u8; 64];
+        let new_key = vec![9_u8; 64];
+        let old_cipher =
+            LocalFileCashierSigningKeyCipher::from_key_material(old_key.clone()).expect("old key");
+        let sealed = old_cipher.seal("100001", b"secret").expect("seal");
+        // Rotate: the new key is active, the old one stays readable.
+        let rotated = LocalFileCashierSigningKeyCipher::from_keyring(
+            new_key.clone(),
+            vec![String::from_utf8(old_key).expect("utf8")],
+        )
+        .expect("keyring");
+        assert_eq!(
+            rotated
+                .open(
+                    "100001",
+                    &sealed.ciphertext,
+                    &sealed.encryption_key_id,
+                    &sealed.encryption_algorithm
+                )
+                .expect("a rotated-out key must keep opening its own ciphertext"),
+            b"secret"
+        );
+        // New secrets are sealed with the active key only.
+        let fresh = rotated.seal("100001", b"secret-2").expect("seal");
+        assert_eq!(fresh.encryption_key_id, rotated.key_id());
+        assert_ne!(fresh.encryption_key_id, sealed.encryption_key_id);
+        // An unknown key id still fails closed.
+        assert_eq!(
+            rotated.open("100001", &sealed.ciphertext, "cashier-0000000000000000", &sealed.encryption_algorithm),
+            Err(CashierTokenError::SecretUnavailable)
+        );
+        assert_eq!(rotated.readable_key_ids().len(), 2);
+    }
+
+    #[test]
+    fn a_short_retired_key_is_rejected() {
+        assert!(LocalFileCashierSigningKeyCipher::from_keyring(
+            vec![7_u8; 64],
+            vec![String::from_utf8(vec![1_u8; 8]).expect("utf8")]
+        )
+        .is_err());
+    }
     #[test]
     fn a_short_kek_is_rejected_and_the_unavailable_provider_fails_closed() {
         assert!(LocalFileCashierSigningKeyCipher::from_key_material(vec![1_u8; 8]).is_err());

@@ -50,6 +50,10 @@ pub const CASHIER_TOKEN_AUDIENCE: &str = "cashier";
 /// every token verifier into a credential decryptor.
 pub const CASHIER_TOKEN_SECRET_ENV: &str = "SDKWORK_COMMERCE_CASHIER_TOKEN_SECRET";
 
+/// Comma-separated previously active KEKs that must keep opening sealed
+/// secrets during a rotation overlap window (never used to seal new ones).
+pub const CASHIER_TOKEN_SECRET_RETIRED_ENV: &str = "SDKWORK_COMMERCE_CASHIER_TOKEN_SECRET_RETIRED";
+
 /// HKDF salt isolating cashier-token keys from every other derived key.
 const CASHIER_TOKEN_KEY_SALT: &[u8] = b"sdkwork.commerce.cashier-token.v1";
 
