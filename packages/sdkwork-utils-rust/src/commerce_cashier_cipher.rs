@@ -88,10 +88,7 @@ impl LocalFileCashierSigningKeyCipher {
     /// overlapping validation window, and `IAM_SPEC.md` requires rotated-out keys
     /// to keep validating (but never sign) during that window. Without a keyring
     /// a rotation makes every sealed secret unopenable at once.
-    pub fn from_keyring(
-        kek: impl Into<Vec<u8>>,
-        retired: Vec<String>,
-    ) -> Result<Self, String> {
+    pub fn from_keyring(kek: impl Into<Vec<u8>>, retired: Vec<String>) -> Result<Self, String> {
         let kek = kek.into();
         if kek.len() < MIN_KEK_LEN {
             return Err("cashier signing-key KEK is too short".to_owned());
@@ -313,7 +310,12 @@ mod tests {
         assert_ne!(fresh.encryption_key_id, sealed.encryption_key_id);
         // An unknown key id still fails closed.
         assert_eq!(
-            rotated.open("100001", &sealed.ciphertext, "cashier-0000000000000000", &sealed.encryption_algorithm),
+            rotated.open(
+                "100001",
+                &sealed.ciphertext,
+                "cashier-0000000000000000",
+                &sealed.encryption_algorithm
+            ),
             Err(CashierTokenError::SecretUnavailable)
         );
         assert_eq!(rotated.readable_key_ids().len(), 2);
