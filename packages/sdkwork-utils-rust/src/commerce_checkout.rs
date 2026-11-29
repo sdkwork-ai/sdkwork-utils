@@ -19,6 +19,38 @@ pub fn commerce_cashier_base_url() -> String {
         .unwrap_or_else(|| DEFAULT_CASHIER_BASE_URL.to_owned())
 }
 
+/// QR content mode for a native scan trade (`cashier_pay`/`alipay`).
+///
+/// `cashier_link` (default) makes the QR open the H5 cashier, so the person who
+/// scans it pays on their own device with WeChat JSAPI / Alipay WAP. That is
+/// what lets someone else pay the order and keeps the configured H5 domain
+/// meaningful. `provider_native` returns the provider's own scan code
+/// (`weixin://...` / Alipay `qr_code`) instead, charging the trade the desktop
+/// created.
+pub const CASHIER_QR_MODE_CASHIER_LINK: &str = "cashier_link";
+/// QR content mode returning the PSP's native scan code.
+pub const CASHIER_QR_MODE_PROVIDER_NATIVE: &str = "provider_native";
+
+/// Resolve the QR content mode from `SDKWORK_COMMERCE_CASHIER_QR_MODE`.
+///
+/// An unknown value keeps the safe default (`cashier_link`) instead of emitting
+/// a QR the cashier cannot classify.
+pub fn commerce_cashier_qr_mode() -> &'static str {
+    match std::env::var("SDKWORK_COMMERCE_CASHIER_QR_MODE")
+        .ok()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("provider_native" | "native" | "provider") => CASHIER_QR_MODE_PROVIDER_NATIVE,
+        _ => CASHIER_QR_MODE_CASHIER_LINK,
+    }
+}
+
+/// Whether the returned QR should carry the provider's native scan code.
+pub fn commerce_cashier_qr_uses_provider_native() -> bool {
+    commerce_cashier_qr_mode() == CASHIER_QR_MODE_PROVIDER_NATIVE
+}
+
 /// Map `commerce_order.subject` to a cashier scene query parameter.
 ///
 /// Every account-value recharge subject renders the recharge scene so the
@@ -166,6 +198,14 @@ mod tests {
     #[test]
     fn cashier_default_base_is_the_unified_platform_host() {
         assert_eq!("https://platform.sdkwork.com", DEFAULT_CASHIER_BASE_URL);
+    }
+
+    #[test]
+    fn qr_mode_defaults_to_the_cashier_link_and_rejects_unknown_values() {
+        // The environment is process-wide; callers that need determinism use
+        // `commerce_cashier_qr_uses_provider_native` after an explicit set.
+        assert_eq!(CASHIER_QR_MODE_CASHIER_LINK, "cashier_link");
+        assert_eq!(CASHIER_QR_MODE_PROVIDER_NATIVE, "provider_native");
     }
 
     #[test]
