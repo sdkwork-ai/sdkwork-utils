@@ -46,6 +46,9 @@
 //! index serves the restricted rows.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Audience scope stored on a catalog record.
 ///
@@ -234,7 +237,9 @@ pub fn normalize_role_codes(values: impl IntoIterator<Item = String>) -> Vec<Str
 
 /// True when a grant list restricts visibility (an empty list means "all roles").
 pub fn grants_restrict_visibility(granted_role_codes: &[String]) -> bool {
-    granted_role_codes.iter().any(|code| !code.trim().is_empty())
+    granted_role_codes
+        .iter()
+        .any(|code| !code.trim().is_empty())
 }
 
 /// SQL predicate that hides role-restricted rows from a viewer without a match.
@@ -264,6 +269,71 @@ pub fn role_restricted_predicate(
     )
 }
 
+/// Bounded, TTL'd in-process cache of one catalog's tenant policies.
+///
+/// The consumer list path reads the policy on every request; the policy changes
+/// only through the admin write, which calls [`VisibilityPolicyCache::invalidate`].
+/// A short TTL therefore only bounds staleness if an invalidation is missed (a
+/// second process instance), while the common case is one map lookup.
+pub struct VisibilityPolicyCache {
+    ttl: Duration,
+    max_entries: usize,
+    entries: Mutex<HashMap<(String, u64), (Instant, VisibilityPolicy)>>,
+}
+
+impl VisibilityPolicyCache {
+    /// `ttl_seconds` bounds cross-process staleness; `max_entries` bounds memory.
+    pub fn new(ttl_seconds: u64, max_entries: usize) -> Self {
+        Self {
+            ttl: Duration::from_secs(ttl_seconds),
+            max_entries,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Reads a cached policy for `(catalog_scope, tenant_id)`.
+    pub fn get(&self, catalog_scope: &str, tenant_id: u64) -> Option<VisibilityPolicy> {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let key = (catalog_scope.to_owned(), tenant_id);
+        let now = Instant::now();
+        if let Some((inserted_at, policy)) = entries.get(&key) {
+            if now.duration_since(*inserted_at) > self.ttl {
+                entries.remove(&key);
+                return None;
+            }
+            return Some(policy.clone());
+        }
+        None
+    }
+
+    /// Stores a policy; a full cache is cleared rather than partially evicted.
+    pub fn insert(&self, catalog_scope: &str, tenant_id: u64, policy: VisibilityPolicy) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if entries.len() >= self.max_entries {
+            entries.clear();
+        }
+        entries.insert(
+            (catalog_scope.to_owned(), tenant_id),
+            (Instant::now(), policy),
+        );
+    }
+
+    /// Drops the cached policy after an admin write.
+    pub fn invalidate(&self, catalog_scope: &str, tenant_id: u64) {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        entries.remove(&(catalog_scope.to_owned(), tenant_id));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,10 +354,7 @@ mod tests {
                 VisibilityAudience::from_i16(audience.as_i16()),
                 Some(audience)
             );
-            assert_eq!(
-                VisibilityAudience::parse(audience.as_str()),
-                Some(audience)
-            );
+            assert_eq!(VisibilityAudience::parse(audience.as_str()), Some(audience));
         }
         assert_eq!(VisibilityAudience::from_i16(4), None);
         assert_eq!(VisibilityAudience::parse("unknown"), None);
@@ -345,5 +412,26 @@ mod tests {
         assert!(predicate.contains("skills_visibility_grant"));
         assert!(predicate.contains("visibility_grant.resource_id = p.id"));
         assert!(predicate.contains("visibility_grant.role_code = ANY($8::text[])"));
+    }
+
+    #[test]
+    fn policy_cache_scopes_tenants_and_honours_invalidation() {
+        let cache = VisibilityPolicyCache::new(60, 16);
+        cache.insert("skills", 1, VisibilityPolicy::role_restricted());
+        cache.insert("mcp", 1, VisibilityPolicy::all_roles());
+
+        assert_eq!(
+            cache.get("skills", 1).map(|policy| policy.role_restriction_enabled),
+            Some(true)
+        );
+        assert_eq!(
+            cache.get("mcp", 1).map(|policy| policy.role_restriction_enabled),
+            Some(false)
+        );
+        assert!(cache.get("plugins", 1).is_none());
+
+        cache.invalidate("skills", 1);
+        assert!(cache.get("skills", 1).is_none());
+        assert!(cache.get("mcp", 1).is_some());
     }
 }
