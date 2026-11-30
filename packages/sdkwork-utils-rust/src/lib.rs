@@ -13,6 +13,7 @@ pub mod commerce_checkout;
 pub mod compare;
 pub mod crypto;
 pub mod currency;
+pub mod data_visibility;
 pub mod datetime;
 pub mod decimal_math;
 pub mod encoding;
