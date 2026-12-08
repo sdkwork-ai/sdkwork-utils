@@ -421,11 +421,15 @@ mod tests {
         cache.insert("mcp", 1, VisibilityPolicy::all_roles());
 
         assert_eq!(
-            cache.get("skills", 1).map(|policy| policy.role_restriction_enabled),
+            cache
+                .get("skills", 1)
+                .map(|policy| policy.role_restriction_enabled),
             Some(true)
         );
         assert_eq!(
-            cache.get("mcp", 1).map(|policy| policy.role_restriction_enabled),
+            cache
+                .get("mcp", 1)
+                .map(|policy| policy.role_restriction_enabled),
             Some(false)
         );
         assert!(cache.get("plugins", 1).is_none());
