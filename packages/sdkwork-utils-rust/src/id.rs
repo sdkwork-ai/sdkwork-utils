@@ -85,11 +85,23 @@ mod tests {
         let enterprise_a = "iamorg-25d391c8-2a37-41f4-8b66-5d03f235147e";
         let enterprise_b = "iamorg-00000000-0000-4000-8000-000000000001";
         let mapped_a = organization_scope_id(Some(enterprise_a)).expect("mapped scope");
-        assert_eq!(mapped_a, organization_scope_id(Some(enterprise_a)).expect("mapped scope"));
+        assert_eq!(
+            mapped_a,
+            organization_scope_id(Some(enterprise_a)).expect("mapped scope")
+        );
         assert_eq!(mapped_a, mapped_organization_scope_id(enterprise_a));
-        assert_ne!(mapped_a, organization_scope_id(Some(enterprise_b)).expect("mapped scope"));
-        assert_ne!(mapped_a, 0, "a mapped enterprise scope is never the tenant sentinel");
-        assert!(mapped_a < (1u64 << 63), "mapped scope must fit a BIGINT column");
+        assert_ne!(
+            mapped_a,
+            organization_scope_id(Some(enterprise_b)).expect("mapped scope")
+        );
+        assert_ne!(
+            mapped_a, 0,
+            "a mapped enterprise scope is never the tenant sentinel"
+        );
+        assert!(
+            mapped_a < (1u64 << 63),
+            "mapped scope must fit a BIGINT column"
+        );
     }
 
     #[test]
