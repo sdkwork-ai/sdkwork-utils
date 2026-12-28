@@ -62,6 +62,49 @@ impl SdkWorkResultCode {
         self as i32
     }
 
+    /// Parses a registered numeric platform result code.
+    ///
+    /// Domain business codes (`60000`–`69999`) and integration codes
+    /// (`70000`–`79999`) are registered per API authority and are not part of
+    /// this platform enum; callers map those through their own registry.
+    pub const fn from_i32(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ok),
+            40001 => Some(Self::ValidationError),
+            40002 => Some(Self::MalformedRequest),
+            40003 => Some(Self::InvalidParameter),
+            40004 => Some(Self::MissingRequiredField),
+            40101 => Some(Self::AuthenticationRequired),
+            40102 => Some(Self::TokenExpired),
+            40103 => Some(Self::InvalidToken),
+            40104 => Some(Self::SessionRevoked),
+            40201 => Some(Self::InsufficientBalance),
+            40301 => Some(Self::PermissionRequired),
+            40302 => Some(Self::InsufficientScope),
+            40303 => Some(Self::TenantAccessDenied),
+            40304 => Some(Self::OrganizationAccessDenied),
+            40401 => Some(Self::NotFound),
+            40501 => Some(Self::MethodNotAllowed),
+            40801 => Some(Self::RequestTimeout),
+            40901 => Some(Self::Conflict),
+            41001 => Some(Self::Gone),
+            41101 => Some(Self::PaymentGatewayRejected),
+            41201 => Some(Self::PreconditionFailed),
+            41301 => Some(Self::PayloadTooLarge),
+            41501 => Some(Self::UnsupportedMediaType),
+            42201 => Some(Self::UnprocessableEntity),
+            42301 => Some(Self::Locked),
+            42801 => Some(Self::PreconditionRequired),
+            42901 => Some(Self::RateLimitExceeded),
+            50001 => Some(Self::InternalError),
+            50201 => Some(Self::BadGateway),
+            50301 => Some(Self::ServiceUnavailable),
+            50401 => Some(Self::GatewayTimeout),
+            60002 => Some(Self::QuotaExceeded),
+            _ => None,
+        }
+    }
+
     pub const fn symbol(self) -> &'static str {
         match self {
             Self::Ok => "OK",
@@ -1103,7 +1146,13 @@ impl SdkWorkProblemDetail {
 /// **Note:** This mapper exists for sibling SDKWork applications that still emit
 /// legacy wire codes. SDKWork IM (pre-launch) does not use or invoke this mapper.
 pub fn legacy_wire_result_code(wire_code: &str) -> SdkWorkResultCode {
-    match wire_code.trim() {
+    let trimmed = wire_code.trim();
+    if let Ok(code) = trimmed.parse::<i32>() {
+        if let Some(result_code) = SdkWorkResultCode::from_i32(code) {
+            return result_code;
+        }
+    }
+    match trimmed {
         "2000" => SdkWorkResultCode::Ok,
         "4001" => SdkWorkResultCode::ValidationError,
         "4004" => SdkWorkResultCode::NotFound,
@@ -1144,6 +1193,23 @@ mod tests {
         assert_eq!(40401, legacy_wire_result_code("4004").as_i32());
         assert_eq!(40101, legacy_wire_result_code("4010").as_i32());
         assert_eq!(50301, legacy_wire_result_code("5030").as_i32());
+        assert_eq!(40401, legacy_wire_result_code("40401").as_i32());
+        assert_eq!(50001, legacy_wire_result_code("50001").as_i32());
+        assert_eq!(42901, legacy_wire_result_code("42901").as_i32());
+    }
+
+    #[test]
+    fn platform_result_codes_round_trip_through_from_i32() {
+        for code in [
+            SdkWorkResultCode::ValidationError,
+            SdkWorkResultCode::NotFound,
+            SdkWorkResultCode::RateLimitExceeded,
+            SdkWorkResultCode::InternalError,
+            SdkWorkResultCode::ServiceUnavailable,
+        ] {
+            assert_eq!(Some(code), SdkWorkResultCode::from_i32(code.as_i32()));
+        }
+        assert_eq!(None, SdkWorkResultCode::from_i32(60001));
     }
 
     #[test]
